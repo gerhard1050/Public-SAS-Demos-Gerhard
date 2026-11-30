@@ -1,0 +1,167 @@
+[
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "# ML with CAS Procs #2: Feature Engineering (S02E02 HIMYM-How I made Your Model with SAS Viya)\n\n*Gerhard Svolba – SAS Communities Library*\n\nSeason 2 of my [HIMYM - How I made Your Model with SAS Viya](https://communities.sas.com/t5/SAS-Communities-Library/HIMYM-How-I-made-your-model-with-SAS-Viya/ta-p/947455)Series introduces how you can create Machine Learning models using SAS Procedures.\n\nAs main actors you will meet the following SAS Procedures and CAS Actions: PARTITION, MDSUMMARY, VARIMPUTE, BINNING, DATASCOENCEPILOT, TREESPLIT, LOGSELECT, FOREST, GRADBOOST, SUPERLEARNER, NNET, LOGISTIC, MI, MIANALYSE, ASSESS.  \nYou can run the presented programs in SAS Data and AI Studio, SAS Enterprise Guide and also SAS Notebooks in Visual Studio Code.\n\nSeason 2 is aligned with the analytic lifecycle.\n\n- [S02E01: Preparing, Sampling, Partitioning and Exploring your analysis data](https://communities.sas.com/t5/SAS-Communities-Library/ML-with-SAS-Viya-1-Sample-Partition-Explore-Season2-HIMYM-How-I/ta-p/996779)\n- **This article:** [S02E02: Modifying the data, Feature Engineering, Data Quality Checking](https://communities.sas.com/t5/SAS-Communities-Library/ML-with-SAS-Viya-2-Feature-Engineering-S02E02-HIMYM-How-I-made/ta-p/996805)\n- [S02E03: Modeling the Data with various Machine Learning Techniques](https://communities.sas.com/t5/SAS-Communities-Library/ML-with-CAS-Procs-3-Model-Building-S02E03-HIMYM-How-I-made-Your/ta-p/996862)\n- [S02E04: Assessing the Models and Model Scoring](https://communities.sas.com/t5/SAS-Communities-Library/ML-with-CAS-Procs-4-Assessment-Scoring-S02E04-HIMYM-How-I-made/ta-p/996912)\n\nYou can download the programs for Season 2, the programs that generate the data and the SAS-Notebooks (.sasnb files) for Visual Studio Code from this [Git-Repo](https://github.com/gerhard1050/Public-SAS-Demos-Gerhard/tree/3f649ef70f3f79713dbcb507edf9c4798ca775dd/sas-communities/HIMYM%20How-I-Made-Your-Model).\n\n## Review of S02E01 (Sample, Partition, Explore)\n\nIn [S02E01: Preparing, Sampling, Partitioning and Exploring your analysis data](https://communities.sas.com/t5/SAS-Communities-Library/ML-with-SAS-Viya-1-Sample-Partition-Explore-Season2-HIMYM-How-I/ta-p/996779)we met the supermarket chain that wants to send an organic-products coupon to the customers most likely to buy. We checked the data, found that every customer was in the table five times, removed the copies, split the data into training, validation and test data, and explored it, in particular *against the target* TARGETBUY.\n\nThe exploration left us with a to-do list:\n\n| **Finding in Part Episode 1** | **What we do about it** |\n| --- | --- |\n| Age (7%), affluence (5%) and gender (11%) have **missing values**, and \"age is missing\" might be informative | flag them, then impute them |\n| PROMSPEND is **extremely skewed** (maximum 296,000, typical value 2,000) | transform it |\n| Buying drops in a **non-linear way** with age; age and affluence both matter | build ratios, interactions and groups |\n| DEMCLUSTER has **55 levels** | let the models deal with it, or compress it |\n| Nine inputs, many of them weak | **select** the ones worth modeling |\n\nThis article is about feature engineering and data quality improvement that help the models. It is often the step with the biggest effect on model quality, much more than the choice of the algorithm.\n\nYou will two ways to create features:\n\n- by hand, with the knowledge we gained in Part 1,\n- and with the **automatic feature machine** of dataSciencePilot.\n\nWe also use **clustering** to create customer segments. At the end we select the variables for Part 3.\n\n# 1. Dealing with Missing Values\n\n## 1.1 Missing = YES - Keep this information\n\nBefore we fill the gaps, a thought: **the fact that a value is missing can itself be a signal.** A customer who does not tell you their gender or age may behave differently from one who does. If we simply replace the missing value by a typical one, that information is gone. So we first record it in flags."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "data casuser.org_m;\n   set casuser.org_part;\n   m_demaffl = missing(demaffl);\n   m_demage  = missing(demage);\n   m_promtime  = missing(promtime);        /* PROMSPEND has no missing values */\n   m_demgender = missing(demgender);\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "This is an ordinary DATA step, but it runs *in CAS*: because the input and output are CAS tables, SAS processes the table in parallel in multiple threads. The MISSING() function returns 1 or 0. We create flags only for variables that actually have missing values (PROMSPEND has none).\n\n*📊 Output screenshot 1 in the original article – run the code cell above to reproduce it.*\n\nYou see that the M\\_ are 1 if the corresponding variable has a missing value and are 0 otherwise.\n\n## 1.2 Impute the missing values\n\nPROC VARIMPUTE replaces missing values.\n\n*📊 Output screenshot 2 in the original article – run the code cell above to reproduce it.*\n\n- For interval variables we use the median (CTECH=MEDIAN),\n- for categorical variables the most frequent value (NTECH=MODE"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc varimpute data=casuser.org_m;\n   input demaffl demage promspend promtime / ctech=median;\n   input demcluster demgender demreg promclass demtvreg / ntech=mode;\n   output out=casuser.org_imp copyvars=(_all_);\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "The procedure creates new variables with the prefix IM\\_: IM\\_DemAge, IM\\_DemAffl, IM\\_DemGender and so on. The original variables stay untouched, which is good practice, because you can always compare. The procedure prints what it did:\n\n*📊 Output screenshot 3 in the original article – run the code cell above to reproduce it.*\n\n### Recommended Improvements\n\n**1. Learn the Imputation values on the training partition only**\n\nA word of caution. Here we calculate the medians on the whole table, to keep the program short. In a production project you should learn the imputation values on the training partition only and apply them unchanged to the validation, test and new data. Otherwise a little information flows from the evaluation data into the model. The same applies to every transformation that \"learns\" something from the data. Later in this article you will see how analytic stores solve this problem for the clustering and for the feature machine.\n\n**2. Learn the most appropriate imputation value from other variables**\n\nHere we are using the same imputation value for all customers. You can also derive a meaningful imputation value for each record by creating a predictive model (e.g. a decision tree) on the records with known values. Then you use this model derive an individual imputation value for the records with missing values. A similar idea (for a different purpose) is presented in my article [Using the GLMSELECT procedure to calculate individual reference values in outlier detection](https://communities.sas.com/t5/SAS-Communities-Library/Using-the-GLMSELECT-procedure-to-calculate-individual-reference/ta-p/665073)\n\nMedian and mode imputation is simple and robust. A more rigorous alternative is **multiple imputation**, which we use in S02E03 to show how much the missing values influence a regression.\n\n# 2. Feature Engineering\n\n## 2.1 Manually Coding the new features.\n\nNow we use what we learned about the target. All new variables are created in one CAS DATA step:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "data casuser.org_mod;\n length age_grp $8;                    /* long enough for \"2: 30-49\" */\n set casuser.org_imp;\n   log_promspend = log(1 + im_promspend);                  /* skewed -> log  */\n   affl_per_age  = im_demaffl / max(im_demage, 1);         /* ratio          */\n   spend_x_time  = im_promspend * im_promtime;             /* interaction    */\n   if im_demage < 30 then age_grp = \"1: <30\";\n   else if im_demage < 50 then age_grp = \"2: 30-49\";\n   else if im_demage < 65 then age_grp = \"3: 50-64\";\n   else age_grp = \"4: 65+\";\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "Note the\n\nLENGTH age\\_grp $8;\n\nstatement. Without it, SAS would take the length of the first assigned value (\n\n\"1: <30\"\n\n, 6 characters) and cut\n\n\"2: 30-49\"\n\n. A classic.\n\n|  | **Rationale** |\n| --- | --- |\n| log\\_promspend | PROMSPEND is extremely skewed. The logarithm compresses the long tail, which helps regressions and neural networks in particular. The 1 + keeps the logarithm defined for zero. |\n| affl\\_per\\_age | Buyers are younger **and** more affluent. The ratio \"affluence per year of age\" describes both at once. |\n| spend\\_x\\_time | An interaction: spending may matter more for customers with a long card history. |\n| age\\_grp | Buying drops in a non-linear way with age (Part 1: 57% buy below 41, 14% above 66). Age groups let even a linear model capture steps. |\n\nIn the SAS dataset you see imputed AGE values and derived variables.\n\n*📊 Output screenshot 4 in the original article – run the code cell above to reproduce it.*\n\n## 2.2 Binning with PROC BINNING\n\nPROC BINNING can also create bin variables for you. Here we cut the imputed spend into five quantile bins and print the boundaries:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc binning data=casuser.org_mod numbin=5 method=quantile;\n   input im_promspend;\n   output out=casuser.org_binned copyvars=(_all_);\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "The bin boundaries are 0.01, 970, 3,000 and 6,053; the result is a new variable BIN\\_IM\\_PromSpend. We write it to a separate table,\n\nbecause the models in S02E03 will use LOG\\_PROMSPEND instead.\n\n*📊 Output screenshot 5 in the original article – run the code cell above to reproduce it.*\n\n## 2.3 Defining Customer segments with clustering\n\nThe features so far use our *domain* knowledge. Clustering finds structure we did not think of. We group the customers by age, affluence, tenure and (log) spend, **without** letting the clustering see the target. Then we use the cluster as a categorical input for the models.\n\n### Defining the Clusters"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc kclus data=casuser.org_mod(where=(_partind_=0)) standardize=std\n           maxclusters=5 seed=12345;\n   input im_demage im_demaffl im_promtime log_promspend / level=interval;\n   savestate rstore=casuser.clus_store;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "Observe the following from the code.\n\n- **WHERE=(\\_PARTIND\\_=0)**: the clusters are learned on the *training* rows only.\n- **STANDARDIZE=STD**: distances between customers are calculated in all four dimensions. Without standardization, the variable with the largest numbers (age, or tenure) would dominate the cluster assignments.\n- **SAVESTATE**: the clustering model is stored as an **analytic store**, a compact binary object that contains everything needed to apply the model later using PROC ASTORE.\n\nYou receive 5 clusters with different group size\n\n*📊 Output screenshot 6 in the original article – run the code cell above to reproduce it.*\n\nYou also see a profile of the variables per cluster (note that the standardized values are shown):\n\n*📊 Output screenshot 7 in the original article – run the code cell above to reproduce it.*\n\n### Applying the Cluster logic to all observations\n\nPROC ASTORE can now be used to assign the \"learned\" cluster assignment all observations in all partitions:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc astore;\n   score data=casuser.org_mod rstore=casuser.clus_store out=casuser.org_seg\n         copyvars=(_all_);\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "This is the clean way to apply a \"learned\" transformation: learn on the training rows, store the model, apply it everywhere. It will also score new customers one day, with no re-clustering.\n\nA short DATA step turns the cluster number into a categorical variable called segment and removes the technical columns:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "data casuser.org_mod;\n   length segment $2;\n   set casuser.org_seg;\n   segment = cats('S', _cluster_id_);\n   drop _cluster_id_ _distance_ _standardized_distance_;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "### Profiling the clusters\n\nDid the clustering find anything useful? We never showed it the target, so a cross-table with the target is a fair test:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc freqtab data=casuser.org_mod(where=(_partind_=0));\n   tables segment*targetbuy / nocol nopercent;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "*📊 Output screenshot 8 in the original article – run the code cell above to reproduce it.*\n\nYou can assign business descriptions to each segment:\n\n| **Segment** | **What characterizes it** | **Customers** | **Buy rate** |\n| --- | --- | --- | --- |\n| S5 | clearly high affluence | 1,602 | 59% |\n| S1 | very low spenders | 3,551 | 25% |\n| S4 | younger, below-average affluence | 3,594 | 23% |\n| S2 | older | 3,630 | 14% |\n| S3 | long loyalty tenure | 945 | 14% |\n\nSegment S5 buys at more than twice the average rate, and the two groups S2 and S3 at little more than half of it. The clustering found customer types that matter for the target without ever seeing it.\n\nIn predictive modeling you can use the SEGMENT variable in two ways\n\n- as categorical input variable\n- as group variable to create individual models per SEGMENT\n\n## 2.4 Automated Feature Engineering (Feature Machine)\n\nCreating features by hand needs ideas and time. The featureMachine action of dataSciencePilot automates a standard set of them: it explores the inputs, screens them, and applies transformations such as missing-value indicators, imputation, label encoding or skewness corrections, depending on what it finds. As in S02E01, there is no procedure for it, so we use PROC CAS:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc cas;\n   dataSciencePilot.featureMachine /\n      table   = {name=\"org_part\", where=\"_partind_=0\"},\n      inputs  = {\"DemAffl\",\"DemAge\",\"PromSpend\",\"PromTime\",\"DemCluster\",\n                 \"DemGender\",\"DemReg\",\"DemTVReg\",\"PromClass\"},\n      target  = \"targetbuy\", event = \"1\",\n      transformationOut = {name=\"fm_transformations\", replace=true},\n      featureOut        = {name=\"fm_features\",        replace=true},\n      saveState         = {name=\"fm_state\",           replace=true},\n      casOut            = {name=\"fm_train\",           replace=true},\n      copyVars          = {\"targetbuy\",\"_partind_\"};\nquit;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "The action works on the **raw** inputs and on the training rows. It saves four things:\n\n1. the list of transformations\n2. the list of features\n3. the new training table\n4. and, most important, the whole recipe as an analytic store (saveState).\n\nThe list of features shows what it decided:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc print data=casuser.fm_features noobs;\nvar name label;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "*📊 Output screenshot 9 in the original article – run the code cell above to reproduce it.*\n\n### Explanation\n\n| **Feature** | **What the machine did** |\n| --- | --- |\n| miss\\_ind\\_DemAge, miss\\_ind\\_DemGender | added a *missing indicator*, because the missing rate is significant |\n| cpy\\_nom\\_miss\\_lev\\_lab\\_DemAge | treated age as a category with its own level for \"missing\" |\n| cpy\\_nom\\_miss\\_lev\\_lab\\_DemGender, ...\\_DemReg, ...\\_DemTVReg, ...\\_DemCluster | the same for the categorical variables |\n| cpy\\_nom\\_mode\\_imp\\_lab\\_PromClass | mode imputation plus label encoding |\n| cpy\\_int\\_med\\_imp\\_PromSpend | median imputation of the interval variable |\n\nInteresting: the machine arrived at some of the same ideas as we did (missing indicators), but not at others (no ratio, no log, no segments), and it treats age and affluence, which have few distinct values, as *categories*. That is flexible, but it can invite overfitting, as we will see in S02E04.\n\nBecause the recipe is an analytic store, we can apply it to all partitions with PROC ASTORE, again without re-learning anything:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc astore;\n   score data=casuser.org_part          rstore=casuser.fm_state          out=casuser.org_fm\n         copyvars=(targetbuy _partind_);\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "In E02S03 we will build a model on these automatic features and compare it with our hand-made ones. A fair duel.\n\n# 3. Feature Selection\n\n## 3.1 Define variable lists\n\nWe now have the original inputs, imputed versions, flags, ratios, groups and segments. Many are correlated; some are weak. Fewer variables mean simpler, faster and more stable models. We collect the candidates in two macro variables:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "%let int_all = im_demaffl im_demage im_promspend im_promtime\n               log_promspend affl_per_age spend_x_time;\n%let cls_all = im_demcluster im_demgender im_demreg im_promclass im_demtvreg\n               age_grp segment m_demaffl m_demage m_promtime m_demgender;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "Note that you can (semi)automate this step by using the SELECT <variable> INTO <macrovariable> statement in PROC SQL. A code example is shown below with the output of the LOGSELECT procedures.\n\n## 3.2 Using PROC VARREDUCE\n\nPROC VARREDUCE with REDUCE SUPERVISED picks, step by step, the inputs that explain the target best:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc varreduce data=casuser.org_mod(where=(_partind_=0));\n   class &cls_all;\n   reduce supervised targetbuy = &int_all &cls_all / maxeffects=12;\n   ods output SelectedEffects = work.SelectedEffects;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "You see that 28 candidate parameters have been investigated and the (cumulative) proportion of variance explained is shown.\n\n*📊 Output screenshot 10 in the original article – run the code cell above to reproduce it.*\n\nIt then selects 12 effects, in this order of importance:\n\nAlso note that in the code ODS OUTPUT is used to save the SelectedEffects in table WORK.SELECTEDEFFECTS. It will be used below to create the variable lists.\n\n*📊 Output screenshot 11 in the original article – run the code cell above to reproduce it.*\n\nFour of the top five are variables we **created** (the ratio, the \"gender is missing\" flag, the age group and the \"age is missing\" flag), and the missing-value flags, which cost one line each, are in the list. The original PROMSPEND is not in the list (its log is, but late).\n\nYou see that the effort of feature engineering is paying off, as we are now able to provide a set of candidate predictor.\n\n## 3.3 LASSO regression with PROC LOGSELECT\n\nA second opinion comes from a logistic regression with a LASSO penalty. The LASSO shrinks the coefficients of unimportant effects to exactly zero; we choose the penalty by the performance on the validation data:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc logselect data=casuser.org_mod;\n   class &cls_all;\n   model targetbuy(event='1') = &int_all &cls_all;\n   selection method=lasso(choose=validate);\n   partition rolevar=_partind_(train='0' validate='1');\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "PARTITION ROLEVAR=\\_partind\\_(train='0' validate='1') tells the procedure how to use our partition column.\n\nThe LASSO selection is a little bit stricter: it keeps only 9 variables, which are shown here in the table with parameters for each level.\n\n*📊 Output screenshot 12 in the original article – run the code cell above to reproduce it.*\n\n## 3.4 Create Selection-Lists for further Usage.\n\nWe are going to stores the results of the VARREDUCE procedure in macro variables and use it in the next episode, because ensemble models can use many variables, and the LASSO result is a good *baseline* in itself.\n\nThe selection is stored in two macro variables: &SEL\\_INT and &SEL\\_CLS."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc sql noprint;\n select variable into :sel_cls separated by \" \" \n  from work.SelectedEffects where type = \"CLASS\";\n select variable into :sel_int separated \" \" \n  from work.SelectedEffects where type = \"INTERVAL\";\nquit;\n\n%put &=sel_int;\n%put &=sel_cls;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "In the code you use WORK.SELECTEDEFFECTS that was stored in PROC VARREDUCE.\n\nYou can use the SQL procedure to fill values and value lists into macro variables using the INTO option.\n\nIn the SAS Log you see:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "SEL_INT=affl_per_age IM_DemAge\nSEL_CLS=IM_DemGender m_demgender segment age_grp m_demage m_demaffl IM_DemReg m_promtime IM_DemCluster IM_DemTVReg"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "## Summary\n\nYou now have the following tables that are used in future episodes.\n\n| **Table** | **Content** | **Used for** |\n| --- | --- | --- |\n| casuser.org\\_mod | imputed variables, flags, hand-made features, segment, partition | models in S02E03 |\n| casuser.org\\_fm | the 11 automatic features, all partitions | the feature-machine model in S02E03 |\n| casuser.clus\\_store, casuser.fm\\_state | analytic stores of the learned transformations | scoring new data in Part S02E04 |\n\nThe data quality problems from Part 1 are handled: missing values are flagged and imputed, the skewed variable has a log version, non-linear effects can be captured by groups, ratios and segments, and we have a short list of variables.\n\nIn [S02E03: Modeling the Data with various Machine Learning Techniques](https://communities.sas.com/t5/SAS-Communities-Library/ML-with-CAS-Procs-3-Model-Building-S02E03-HIMYM-How-I-made-Your/ta-p/996862)we model: a decision tree, regression, gradient boosting (also with automatic hyperparameter tuning), a random forest, a neural network, a model on the feature-machine variables, and a Super Learner that combines them. We also use PROC LOGISTIC with ROC curves and multiple imputation with PROC MI and PROC MIANALYZE.\n\n# Related Episodes of HIMYM - How I made your model using SAS Viya\n\nYou might want to take a look at HIMYM **Season 0  \"The Prequel\"** for insights how the data have been derived from different sources and have been used to create the analytic base table.\n\n- [S00E00: Business Background (#0) for assembling the BIGORGANICS Dataset from different Source Tables](https://communities.sas.com/t5/SAS-Communities-Library/Data-Preparation-for-Data-Science-Assemble-the-BIGORGANICS/ta-p/978920)\n- [S00E01: The PROC SQL approach (#1) to assemble BIGORGANICS analytic base table](https://communities.sas.com/t5/SAS-Communities-Library/The-PROC-SQL-Approach-1-to-assemble-the-BIGORGANICS-analytic/ta-p/994935)\n- [S00E02: The SAS datastep approach to assemble (#2) to assemble the BIGORGANICS analytic base table](https://communities.sas.com/t5/SAS-Communities-Library/Assemble-the-BIGORGANICS-Analytical-Base-Table-1-The-SAS/ta-p/994936)\n- [S00E03: The STEPS in SAS Data and AI Studio Approach (#3) to assemble the BIGORGANICS analytic base ...](https://communities.sas.com/t5/SAS-Communities-Library/The-STEPS-in-SAS-Data-and-AI-Studio-Approach-3-to-assemble-the/ta-p/994938)\n- [S00E04: Reverse Engineering the relational example data from the original BIGORGANICS table (#4)](https://communities.sas.com/t5/SAS-Communities-Library/BIGORGANICS-4-Reverse-Engineering-the-example-data-from-the/ta-p/994939)\n\nIf you would like to see how such models can be built without coding in SAS Visual Analytics navigate to [Season 1 - The NoCode/LowCode experience](https://communities.sas.com/t5/SAS-Communities-Library/HIMYM-How-I-made-your-model-with-SAS-Viya/ta-p/947455) or a [here](https://www.youtube.com/playlist?list=PLBQYF4Z8AjyJu12BT0JPeZw4u0vNfituA) for the full list of videos in **Season 1**.\n\n**Season 3** [Machine Learning with STEPS in SAS Studio](https://communities.sas.com/t5/SAS-Communities-Library/Machine-Learning-with-STEPS-S01E01-How-I-made-your-model/ta-p/996820%20) introduces how you can create Machine Learning models using STEPS in SAS Data and AI Studio\n\nMore of my articles and links can be found in my header article [Data Science and Data Preparation Article Overview by Gerhard.](https://communities.sas.com/t5/SAS-Communities-Library/Data-Science-and-Data-Preparation-Article-Overview-by-Gerhard/ta-p/727875)"
+  }
+]

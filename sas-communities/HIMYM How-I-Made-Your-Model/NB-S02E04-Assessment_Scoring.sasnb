@@ -1,0 +1,197 @@
+[
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "# ML with CAS Procs #4: Assessment+Scoring (S02E04 HIMYM-How I made Your Model with SAS Viya)\n\n*Gerhard Svolba – SAS Communities Library*\n\nSeason 2 of my [HIMYM - How I made Your Model with SAS Viya](https://communities.sas.com/t5/SAS-Communities-Library/HIMYM-How-I-made-your-model-with-SAS-Viya/ta-p/947455)Series introduces how you can create Machine Learning models using SAS Procedures.\n\nAs main actors you will meet the following SAS Procedures and CAS Actions: PARTITION, MDSUMMARY, VARIMPUTE, BINNING, DATASCOENCEPILOT, TREESPLIT, LOGSELECT, FOREST, GRADBOOST, SUPERLEARNER, NNET, LOGISTIC, MI, MIANALYSE, ASSESS.  \nYou can run the presented programs in SAS Data and AI Studio, SAS Enterprise Guide and also SAS Notebooks in Visual Studio Code.\n\nSeason 2 is aligned with the analytic lifecycle.\n\n- [S02E01: Preparing, Sampling, Partitioning and Exploring your analysis data](https://communities.sas.com/t5/SAS-Communities-Library/ML-with-SAS-Viya-1-Sample-Partition-Explore-Season2-HIMYM-How-I/ta-p/996779)\n- [S02E02: Modifying the data, Feature Engineering, Data Quality Checking](https://communities.sas.com/t5/SAS-Communities-Library/ML-with-SAS-Viya-2-Feature-Engineering-S02E02-HIMYM-How-I-made/ta-p/996805)\n- [S02E03: Modeling the Data with various Machine Learning Techniques](https://communities.sas.com/t5/SAS-Communities-Library/ML-with-CAS-Procs-3-Model-Building-S02E03-HIMYM-How-I-made-Your/ta-p/996862)\n- **This article:** [S02E04: Assessing the Models and Model Scoring](https://communities.sas.com/t5/SAS-Communities-Library/ML-with-CAS-Procs-4-Assessment-Scoring-S02E04-HIMYM-How-I-made/ta-p/996912)\n\nYou can download the programs for Season 2, the programs that generate the data and the SAS-Notebooks (.sasnb files) for Visual Studio Code from this [Git-Repo](https://github.com/gerhard1050/Public-SAS-Demos-Gerhard/tree/3f649ef70f3f79713dbcb507edf9c4798ca775dd/sas-communities/HIMYM%20How-I-Made-Your-Model).\n\n## Review of S02E01 - S02E03\n\nOur supermarket wants to find the customers who are most likely to buy organic products, so that the coupon goes to the right people.\n\n- In S02E01 we cleaned the table (every customer was in it five times), split it into training, validation and test data, and profiled the inputs against the target.\n- In S02E02 we flagged and imputed the missing values, built features by hand, created customer segments with k-means, let the feature machine create features automatically, and selected the variables.\n- In S02E03 we trained eight models, from a decision tree to a Super Learner.\n\n## Objective for this article\n\nNow two questions remain:\n\n1. Which model is the best, and how good is it? (Assess)\n2. How do we apply it to customers it has never seen? (Score)\n\nThe first question looks easy: \"take the model with the highest accuracy\". But it hides several traps. A model can look great on the training data and be mediocre on new data. Accuracy is a poor measure when only one customer in four buys.\n\nAnd a campaign does not contact all customers, it contacts the *top* of a ranked list, so we need measures for rankings. That is why we use ROC curves, the AUC and lift, and why we compare training, validation and test data side by side.\n\n## Prerequisites\n\n- We need the prediction tables from S02E03 (score\\_tree, score\\_logit, score\\_gb, score\\_forest, score\\_gbtune, score\\_nnet, score\\_fmgb, score\\_sl), each with the columns targetbuy, \\_partind\\_ and p\\_targetbuy1 (the predicted probability of a buy).\n- For scoring we also need casuser.org\\_mod, the analytic stores and the tree's score code."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "/* the variable lists from Part 3 (needed by the DATA step score code) */\n%let sel_int = im_demage im_demaffl affl_per_age log_promspend;\n%let sel_cls = im_demgender m_demgender age_grp segment m_demage m_demaffl\n               im_demtvreg im_demcluster;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "# 1. Using PROC ASSESS\n\n## 1.1 Assess one model with PROC ASSESS\n\nPROC ASSESS takes a table with a predicted probability and the true target and produces ROC and lift tables. Because our prediction tables contain \\_PartInd\\_, a BY statement gives the results for **all three partitions in one call**:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc assess data=casuser.score_gb nbins=20;\n   input p_targetbuy1;\n   target targetbuy / level=nominal event='1';\n   by _partind_;\n   ods exclude all;                 /* hide the very long printed tables */\n   ods output ROCInfo=casuser.roc_gboost LIFTInfo=casuser.lift_gboost;\nrun;\nods exclude none;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "- INPUT is the predicted probability, TARGET ... EVENT='1' says which outcome we are interested in.\n- NBINS=20 makes lift tables with 20 bins of 5%.\n- ODS OUTPUT saves the ROCInfo and LIFTInfo tables as data sets. The ODS EXCLUDE statements only suppress their printed\n- form, which is very long.\n\nThe ROC table has one row per cutoff, with sensitivity, specificity, false-positive rate and the **AUC** (column C).\n\nThe lift table has one row per depth (5%, 10%, 15%, ...) with the cumulative lift and the cumulative response.\n\n*📊 Output screenshot 1 in the original article – run the code cell above to reproduce it.*\n\n## 1.2 Assess all eight models with a macro\n\nEight models, one macro. It calls PROC ASSESS, and adds a column with the model name, so that we can stack the results:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "%macro assess(model=, data=, p=);\n   proc assess data=&data nbins=20;\n      input &p;\n      target targetbuy / level=nominal event='1';\n      by _partind_;\n      ods exclude all;\n      ods output ROCInfo=casuser.roc_&model LIFTInfo=casuser.lift_&model;\n   run;\n   ods exclude none;\n   data casuser.roc_&model;  length model $10; set casuser.roc_&model;  model=\"&model\"; run;\n   data casuser.lift_&model; length model $10; set casuser.lift_&model; model=\"&model\"; run;\n%mend assess;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "you call the macro for each model"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "%assess(model=tree,   data=casuser.score_tree,   p=p_targetbuy1);\n%assess(model=logit,  data=casuser.score_logit,  p=p_targetbuy1);\n%assess(model=gboost, data=casuser.score_gb,     p=p_targetbuy1);\n%assess(model=forest, data=casuser.score_forest, p=p_targetbuy1);\n%assess(model=gbtune, data=casuser.score_gbtune, p=p_targetbuy1);\n%assess(model=nnet,   data=casuser.score_nnet,   p=p_targetbuy1);\n%assess(model=fmgb,   data=casuser.score_fmgb,   p=p_targetbuy1);\n%assess(model=super,  data=casuser.score_sl,     p=p_targetbuy1);"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "The ROC and lift tables are small (a few hundred rows each), so we collect them in one WORK table each:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "data work.roc_all;\n   set casuser.roc_tree casuser.roc_logit casuser.roc_gboost casuser.roc_forest\n       casuser.roc_gbtune casuser.roc_nnet casuser.roc_fmgb casuser.roc_super;\nrun;\ndata work.lift_all;\n   set casuser.lift_tree casuser.lift_logit casuser.lift_gboost casuser.lift_forest\n       casuser.lift_gbtune casuser.lift_nnet casuser.lift_fmgb casuser.lift_super;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "Variable models identifies the model where the assessment refers to\n\n*📊 Output screenshot 2 in the original article – run the code cell above to reproduce it.*\n\n## 1.3  Area under the curve (AUC)\n\nThe area under the ROC curve (AUC) has a nice interpretation: it is the probability that a randomly chosen buyer gets a higher score than a randomly chosen non-buyer. 0.5 means guessing, 1.0 means perfect ranking. PROC ASSESS reports it in column C; it is the same on every row of a model and partition, so one MAX per group extracts it:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc means data=work.roc_all noprint nway;\n   class model _partind_;\n   var c;\n   output out=work.auc(drop=_type_ _freq_) max=auc;\nrun;\nproc sort data=work.auc; by _partind_ descending auc; run;\n\nproc tabulate data=work.auc;\ntitle \"AUC by model (_PartInd_: 0=train, 1=validation, 2=test)\";\n    class model _partind_;\n    var auc;\n    table model, _partind_ * auc=' ' * (mean=' ' * f=8.3);\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "*📊 Output screenshot 3 in the original article – run the code cell above to reproduce it.*\n\n(Note that due to different sorting of the source data at different servers the assignment to train/valid/test might differ. Consequently the numbers might differ from your results).\n\nLet us read this table carefully, because it contains four lessons.\n\n1. **Look at the gap between the first and second column.** Plain boosting: 0.915 on the training data, 0.811 on validation data. The boosting model on the feature machine variables: 0.950 against 0.807. These models **memorize the training data**; they are overfitted. The tuned boosting model (0.837 against 0.815), with its early stopping, has a much smaller gap, and *it* is the better model. A model must never be judged on its training AUC.\n2. **The leading group is very close.** Tuned boosting, the Super Learner and the random forest are within 0.004 AUC of each other on the test data (6,661 customers). Such differences are inside the noise. The honest message is: **there is a ceiling at about 0.82, and clever algorithms do not break through it.** That is typical for marketing data, where much of the behaviour is simply not in the data.\n3. **Automatic is not always better.** The feature machine variables (a lot of categories with many levels) give the worst overfitting. Our hand-made affl\\_per\\_age and segment generalize better. The feature machine is a fine starting point and an excellent benchmark, but it does not replace thinking.\n4. **Simple models are not far behind.** The logistic regression is only 0.010 below the best, and it is by far the easiest to explain and to put into production. If the best model beats it by 0.01 AUC, ask what that is worth in dollars.\n\nThe **Super Learner** is my recommendation here. It is not the single best number in every column, but it is always at or near the top (best lift, second-best validation AUC, second-best test AUC), and it does not depend on one lucky configuration.\n\n**A warning about validation data.** We use the validation data to tune models and to compare them. After many comparisons it is no longer a completely fresh sample. That is why the **test** partition exists: you look at it once, at the end, for an unbiased number. Here the test AUCs are a bit lower than the validation AUCs.\n\n### Plotting the ROC curves"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "/* ROC curves, validation partition                                            */\ntitle \"ROC curves - validation data\";\nproc sgplot data=work.roc_all(where=(_partind_=1)) aspect=1;\n   series x=fpr y=sensitivity / group=model;\n   lineparm x=0 y=0 slope=1 / lineattrs=(pattern=dash color=gray);\n   xaxis label=\"1 - Specificity\"; yaxis label=\"Sensitivity\";\nrun;\n\n/* ROC curves, validation partition                                            */\ntitle \"ROC curves - test data\";\nproc sgplot data=work.roc_all(where=(_partind_=2)) aspect=1;\n   series x=fpr y=sensitivity / group=model;\n   lineparm x=0 y=0 slope=1 / lineattrs=(pattern=dash color=gray);\n   xaxis label=\"1 - Specificity\"; yaxis label=\"Sensitivity\";\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "*📊 Output screenshot 4 in the original article – run the code cell above to reproduce it.*\n\n*📊 Output screenshot 5 in the original article – run the code cell above to reproduce it.*\n\n## 1.4 Lift Values\n\nA campaign does not contact everybody. You rank customers by predicted probability and contact the top 10%, or 20%. Then the question is: *how many more buyers are in my selection compared with a random selection of the same size?* That is the **cumulative lift**."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "/* Cumulative lift in the top 10% and 20% of customers, validation data       */\ntitle \"Cumulative lift at depth 10 and 20 - validation data\";\nproc print data=work.lift_all noobs;\n   where _partind_=1 and depth in (10,20);\n   var model depth cumlift cumpctresp;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "*📊 Output screenshot 6 in the original article – run the code cell above to reproduce it.*\n\nA cumulative lift of 3.05 at depth 10% means: the 10% of customers with the highest scores contain **3.05 times as many buyers** as a random 10%. The column cumpctresp shows the same thing as a rate: about **75%** of the customers in the Super Learner's top decile are buyers, against 25% in the whole population. That is the business case: contact a tenth of the customers and still get a response rate three times as high.\n\nYou can plot the lift curves using the SGPLOT procedure"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "/* Cumulative lift, test partition                                       */\ntitle \"Cumulative lift - validation data\";\nproc sgplot data=work.lift_all(where=(_partind_=1 and depth>0));\n   series x=depth y=cumlift / group=model;\n   refline 1 / axis=y lineattrs=(pattern=dash);\n   xaxis label=\"Depth (%)\"; yaxis label=\"Cumulative lift\";\nrun;\ntitle;\n\ntitle \"Cumulative lift - test data\";\nproc sgplot data=work.lift_all(where=(_partind_=2 and depth>0));\n   series x=depth y=cumlift / group=model;\n   refline 1 / axis=y lineattrs=(pattern=dash);\n   xaxis label=\"Depth (%)\"; yaxis label=\"Cumulative lift\";\nrun;\ntitle;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "*📊 Output screenshot 7 in the original article – run the code cell above to reproduce it.*\n\n*📊 Output screenshot 8 in the original article – run the code cell above to reproduce it.*\n\n## A lesson in numbers: the cost of a duplicate\n\nIn S02E01 we mentioned that the original table contained every customer five times. Here is what that did to our assessment. If you ran an earlier version of the same program (a slightly different variable list) on the table *with* the duplicates and a random split:\n\n| **Model** | **AUC on test data, with duplicates** | **AUC on test data, de-duplicated** |\n| --- | --- | --- |\n| Boosting | 0.89 | 0.79 |\n| Boosting, tuned (autotune) | **0.98** | 0.80 |\n\nThe tuned model \"learned\" that a customer with a certain profile is a buyer, because four copies of the same customer were in the training data. Tests and validation looked fantastic; in real life, with new customers, it would have been a disappointment. The more flexible and the more heavily tuned the model, the more it profits from such leakage. **Whenever a result looks too good to be true, look for leakage first.**\n\n# 2. Model Assessment (ROCs) with PROC LOGISTIC\n\nFor this example I want give credit to my student Florian Herz, who was my student at Johannes Kepler University in summer 2026. He created a very good and extensive project for predictive modeling of the BIGORGANICS data using a SAS-Notebook (.sasnb file) in Visual Studio Code. In his project he used PROC LOGISTIC for the ROC assessment of several models.\n\n### Step 1 - Create a ModelScoreRepo\n\n- For each model you need a scored table with the ID variable and the P\\_xxxx1 prediction variable.\n- You also need the ground truth for the scored observations from your training/validation/test data.\n\nYou use a SAS Datastep to merge these tables by ID and rename the P\\_xxx1 variables according to the model name."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "data work.ModelScoreRepo;\n merge CASUSER.Org_part (keep = id targetbuy _partind_ where=(_partind_=2) in=in1)\n       CASUSER.SCORE_FOREST(rename=(P_targetbuy1 = P_Forest) keep = id P_targetbuy1)\n       CASUSER.SCORE_GB    (rename=(P_targetbuy1 = P_GB    ) keep = id P_targetbuy1)\n       CASUSER.SCORE_SL    (rename=(P_targetbuy1 = P_SuperL) keep = id P_targetbuy1)\n       CASUSER.SCORE_TREE  (rename=(P_targetbuy1 = P_Tree)   keep = id P_targetbuy1)\n;\nby id;\nif in1;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "### Step 2 - Run PROC LOGISTIC with NOFIT\n\nNext you use PROC LOGISTIC with the outcome as target and the scores of your models as input variables.\n\n- Note that you need to specify the NOFIT option in the MODEL statement to avoid PROC LOGISTIC from fitting the model (again).   \n  NOFIT\n  - Prevents parameter estimation (no maximum likelihood model fitting).\n  - Suppresses model-fitting statistics and parameter estimates.\n  - Allows you to request certain output or perform specific post-processing without fitting the model.\n- You use ROC statements for each variable (= model)."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc logistic data=work.ModelScoreRepo;\n    model TargetBuy(event='1') = P_Forest P_GB P_SuperL P_Tree/ nofit;\n    roc 'RandomForest' P_Forest;\n    roc 'GradientBoosting' P_GB;\n    roc 'SuperLearner' P_SuperL;\n    roc 'DecisionTree' P_Tree;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "You receive an output per model including some fit statistics and a ROC chart per model.\n\n*📊 Output screenshot 9 in the original article – run the code cell above to reproduce it.*\n\n*📊 Output screenshot 10 in the original article – run the code cell above to reproduce it.*\n\nFinally you receive ROC chart that contains all models and the c-statistic is shown in the legend.\n\n*📊 Output screenshot 11 in the original article – run the code cell above to reproduce it.*\n\n# 3. Score new customers\n\nA model creates value only when it is applied to customers whose outcome is unknown. In this demo, the \"new customers\" are the 2,221 customers of the test partition without their target:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "data casuser.newcust;\n   set casuser.org_mod(where=(_partind_=2) drop=targetbuy);\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "There are two main options in SAS to apply the model logic to fresh data:\n\n- scoring with the SAS DATA step code\n- using PROC ASTORE\n\n## 3.1 Scoring with DATA step code\n\nThe decision tree wrote its rules to a file (CODE FILE=treecode in S02E03).\n\n%INCLUDE pastes them into a DATA step, which computes the predicted probability for every row, in CAS and in parallel:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "data casuser.newcust_tree;\n   set casuser.newcust;\n   %include treecode;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "The result has P\\_TargetBuy1, P\\_TargetBuy0, the predicted class I\\_TargetBuy and the leaf number \\_LEAF\\_ID\\_.\n\n*📊 Output screenshot 12 in the original article – run the code cell above to reproduce it.*\n\nThe big advantage of this approach: the score code is **plain, readable SAS**. It runs in any SAS environment, an auditor can read it, and it can be translated into SQL. (treecode was a temporary file; if you left the session, write the code to a permanent file in Part 3 with filename treecode \"path/tree\\_score.sas\";.)\n\n## 3.2 Scoring with analytic stores: PROC ASTORE\n\nA forest of 200 trees, a boosted model with hundreds of trees or a neural network cannot be turned into readable code. For these models we saved an **analytic store** (ASTORE): a compact binary object that holds the complete scoring logic. PROC ASTORE can tell you what is inside:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc astore;\n   describe rstore=casuser.forest_store;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "DESCRIBE lists the **input variables the store needs** (type, length, role) and the output variables it creates. For our forest the inputs are the 12 variables of the model: IM\\_DemAge, IM\\_DemAffl, affl\\_per\\_age, log\\_promspend, IM\\_DemGender, m\\_demgender, age\\_grp, segment, m\\_demage, m\\_demaffl, IM\\_DemTVReg and IM\\_DemCluster, and the outputs are P\\_TargetBuy1, P\\_TargetBuy0, I\\_TargetBuy and a warning column.\n\n*📊 Output screenshot 13 in the original article – run the code cell above to reproduce it.*\n\nThen scoring is a single step:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc astore;\n   score data=casuser.newcust rstore=casuser.forest_store\n         out=casuser.newcust_forest\n         copyvars=(id);\nrun;\nproc astore;\n   score data=casuser.newcust rstore=casuser.gb_store\n         out=casuser.newcust_gb\n         copyvars=(id);\nrun;\nproc astore;\n   score data=casuser.newcust rstore=casuser.gbtune_store\n         out=casuser.newcust_gbtune\n         copyvars=(id);\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "No retraining, no knowledge of the model's internals, and the same statement for every model type. Note that the COPYVARS option is important to have identifiers ID and maybe other relevant variables also in the scored data.\n\n*📊 Output screenshot 14 in the original article – run the code cell above to reproduce it.*\n\nTake a look at the distribution of P\\_TARGETYBUY1"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc means data=casuser.newcust_forest mean min max; var p_targetbuy1; run;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "*📊 Output screenshot 15 in the original article – run the code cell above to reproduce it.*\n\nThe average predicted probability for the new customers is **0.25** for all three models, which matches the real buy rate in the population. That is a good sanity check: a model that predicts a mean far from the base rate is miscalibrated. The probabilities range from 0.01 to 0.98 (forest) and from 0.13 to 0.76 (tree), which shows how much sharper the ensembles are.\n\n## 3.3 Generating TREESHAP values in scoring\n\nPROC ASTORE allows to display the influence of the values of the input variables for each record. You set the TREESHAP option to 1."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc astore;\n   setoption TREESHAP 1;\n   describe rstore=casuser.forest_store;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "Using the DESCRIBE statement shows you the additional variable names that are now generated\n\n*📊 Output screenshot 16 in the original article – run the code cell above to reproduce it.*"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc astore;\n   setoption TREESHAP 1;\n   score data=casuser.newcust rstore=casuser.forest_store\n         out=casuser.newcust_forest\n         copyvars=(IM_DEMAGE IM_DEMGENDER IM_DEMAFFL id);\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "For the random forest, the TreeSHAP contributions are on the event-probability scale and should add, together with the baseline, to the predicted event probability. This differs from gradient boosting, where the generated TreeSHAP values can be on a log scale\n\nInterpret the sign as follows:\n\n- **Positive TreeSHAP value:** the variable moves this customer toward `TARGETBUY=1`.\n- **Negative TreeSHAP value:** the variable moves the customer toward `TARGETBUY=0`.\n- **Large absolute value:** the variable has a strong influence on this individual prediction.\n- **Value near zero:** the variable contributes little for this particular customer.\n\nConsider the output for 4 customers:\n\n- In Column S\\_1IM\\_DEMAGE you see how the different age values in IM\\_DEMAGE lead to different contributions to the P\\_TARGETBUY1 variable. The first customers with 30 years has a contribution of +0.207 where the customers with 47 years has a negative contribution of -0.058.\n\n*📊 Output screenshot 17 in the original article – run the code cell above to reproduce it.*\n\n### Business Application\n\nThe TREESHAP values allow to identify WHY a customers received a high or low prediction. You can use this for model interpretability and for the customization of individual offers for the customer.\n\n### 3.4 The Scoring Pipeline (a chain of analytic stores)\n\nRemember what we did in S02E02. The k-means segments (casuser.clus\\_store) and the feature machine (casuser.fm\\_state) are analytic stores, too.\n\nSo a brand-new table of raw customer records can be moved through the **entire pipeline**: impute, engineer features, assign a segment, score the model. In a production job it looks like this:\n\n1. a DATA step creates the missing-value flags and applies the imputation values that were saved from training,\n2. the DATA step with the hand-made features (log, ratio, age groups),\n3. PROC ASTORE with clus\\_store assigns the segment,\n4. PROC ASTORE with the model store computes the probability.\n\nThis is why we kept **all transformations as code or as stores**: the same recipe that was learned on the training data is applied to every new customer.\n\n**Remember:** new data must contain the same input variables as the training data, including every imputed and engineered variable. Replay your **Modify** steps S02E02 before scoring. A missing input produces missing or default predictions.\n\n### 3.4 Shipping the model\n\nAn analytic store can be downloaded as a file and published, for example to SAS Micro Analytic Service for real-time scoring of single customers, or to SAS Model Manager for governance and monitoring:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc astore;\n   download rstore=casuser.forest_store store=\"/tmp/forest.sasast\";\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "# 4. Summary of the series\n\n| **Part** | **What we did** | **Main tools** |\n| --- | --- | --- |\n| E01 | checked and removed **duplicates**, partitioned (stratified), explored, **profiled against the target** | FEDSQL, PARTITION, MDSUMMARY, CARDINALITY, FREQTAB, BINNING (WOE/IV), dataSciencePilot |\n| E02 | flagged and imputed **missing values**, engineered features by hand and automatically, built **customer segments**, selected variables | VARIMPUTE, DATA step, KCLUS, ASTORE, featureMachine, VARREDUCE, LOGSELECT |\n| E03 | eight models: **tree, regression, boosting, forest, autotune, neural network, feature-machine model, Super Learner**; LOGISTIC with ROC contrast; multiple imputation | TREESPLIT, LOGSELECT, GRADBOOST, FOREST, NNET, SUPERLEARNER, LOGISTIC, MI, MIANALYZE |\n| E04 | **assessed** with AUC, ROC and lift; compared training, validation and test; **scored** with DATA step code and analytic stores | ASSESS, SGPLOT, ASTORE |\n\nIf I have to boil the series down to three messages:\n\n1. **Check your data before you model it.** The most valuable step in the whole series was a SELECT COUNT(DISTINCT ...) in Part 1.\n2. **Feature engineering matters more than algorithm choice.** Four of the five most important variables in the selection were ones we created, while the five best models ended within 0.01 AUC of each other: once the inputs are good, the algorithm is a detail.\n3. **Judge on data the model has not seen, and ask what a difference is worth.** A model that overfits looks best on the training data, and a difference of 0.003 AUC means nothing at all.\n\nAnd all of it is **one readable SAS program**, running in memory and in parallel on SAS Viya: from raw data to a scored customer list.\n\n# Related Episodes of HIMYM - How I made your model using SAS Viya\n\nYou might want to take a look at HIMYM **Season 0  \"The Prequel\"** for insights how the data have been derived from different sources and have been used to create the analytic base table.\n\n- [S00E00: Business Background (#0) for assembling the BIGORGANICS Dataset from different Source Tables](https://communities.sas.com/t5/SAS-Communities-Library/Data-Preparation-for-Data-Science-Assemble-the-BIGORGANICS/ta-p/978920)\n- [S00E01: The PROC SQL approach (#1) to assemble BIGORGANICS analytic base table](https://communities.sas.com/t5/SAS-Communities-Library/The-PROC-SQL-Approach-1-to-assemble-the-BIGORGANICS-analytic/ta-p/994935)\n- [S00E02: The SAS datastep approach to assemble (#2) to assemble the BIGORGANICS analytic base table](https://communities.sas.com/t5/SAS-Communities-Library/Assemble-the-BIGORGANICS-Analytical-Base-Table-1-The-SAS/ta-p/994936)\n- [S00E03: The STEPS in SAS Data and AI Studio Approach (#3) to assemble the BIGORGANICS analytic base ...](https://communities.sas.com/t5/SAS-Communities-Library/The-STEPS-in-SAS-Data-and-AI-Studio-Approach-3-to-assemble-the/ta-p/994938)\n- [S00E04: Reverse Engineering the relational example data from the original BIGORGANICS table (#4)](https://communities.sas.com/t5/SAS-Communities-Library/BIGORGANICS-4-Reverse-Engineering-the-example-data-from-the/ta-p/994939)\n\nIf you would like to see how such models can be built without coding in SAS Visual Analytics navigate to [Season 1 - The NoCode/LowCode experience](https://communities.sas.com/t5/SAS-Communities-Library/HIMYM-How-I-made-your-model-with-SAS-Viya/ta-p/947455) or a [here](https://www.youtube.com/playlist?list=PLBQYF4Z8AjyJu12BT0JPeZw4u0vNfituA) for the full list of videos in **Season 1**.\n\n**Season 3** [Machine Learning with STEPS in SAS Studio](https://communities.sas.com/t5/SAS-Communities-Library/Machine-Learning-with-STEPS-S01E01-How-I-made-your-model/ta-p/996820%20) introduces how you can create Machine Learning models using STEPS in SAS Data and AI Studio\n\nMore of my articles and links can be found in my header article [Data Science and Data Preparation Article Overview by Gerhard.](https://communities.sas.com/t5/SAS-Communities-Library/Data-Science-and-Data-Preparation-Article-Overview-by-Gerhard/ta-p/727875)"
+  }
+]

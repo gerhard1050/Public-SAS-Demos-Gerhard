@@ -1,0 +1,197 @@
+[
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "# ML with CAS Procs #3: Model Building (S02E03 HIMYM-How I made Your Model with SAS Viya)\n\n*Gerhard Svolba – SAS Communities Library*\n\nSeason 2 of my [HIMYM - How I made Your Model with SAS Viya](https://communities.sas.com/t5/SAS-Communities-Library/HIMYM-How-I-made-your-model-with-SAS-Viya/ta-p/947455)Series introduces how you can create Machine Learning models using SAS Procedures.\n\nAs main actors you will meet the following SAS Procedures and CAS Actions: PARTITION, MDSUMMARY, VARIMPUTE, BINNING, DATASCOENCEPILOT, TREESPLIT, LOGSELECT, FOREST, GRADBOOST, SUPERLEARNER, NNET, LOGISTIC, MI, MIANALYSE, ASSESS.  \nYou can run the presented programs in SAS Data and AI Studio, SAS Enterprise Guide and also SAS Notebooks in Visual Studio Code.\n\nSeason 2 is aligned with the analytic lifecycle.\n\n- [S02E01: Preparing, Sampling, Partitioning and Exploring your analysis data](https://communities.sas.com/t5/SAS-Communities-Library/ML-with-SAS-Viya-1-Sample-Partition-Explore-Season2-HIMYM-How-I/ta-p/996779)\n- [S02E02: Modifying the data, Feature Engineering, Data Quality Checking](https://communities.sas.com/t5/SAS-Communities-Library/ML-with-SAS-Viya-2-Feature-Engineering-S02E02-HIMYM-How-I-made/ta-p/996805)\n- **This article:** [S02E03: Modeling the Data with various Machine Learning Techniques](https://communities.sas.com/t5/SAS-Communities-Library/ML-with-CAS-Procs-3-Model-Building-S02E03-HIMYM-How-I-made-Your/ta-p/996862)\n- [S02E04: Assessing the Models and Model Scoring](https://communities.sas.com/t5/SAS-Communities-Library/ML-with-CAS-Procs-4-Assessment-Scoring-S02E04-HIMYM-How-I-made/ta-p/996912)\n\nYou can download the programs for Season 2, the programs that generate the data and the SAS-Notebooks (.sasnb files) for Visual Studio Code from this [Git-Repo](https://github.com/gerhard1050/Public-SAS-Demos-Gerhard/tree/3f649ef70f3f79713dbcb507edf9c4798ca775dd/sas-communities/HIMYM%20How-I-Made-Your-Model).\n\n## Review of S02E01 and S02E02\n\nOur supermarket wants to find the customers who are most likely to buy organic products, so that the coupon goes to the right people. In S02E01 we cleaned the table (every customer was in it five times), split it into training, validation and test data, and profiled the inputs against the target. In S02E02 we flagged and imputed the missing values, built features by hand, created customer segments with k-means, let the feature machine create features automatically, and selected the variables.\n\n## This Episode (S02E03) - Model Building\n\nNow the part everybody has been waiting for: **modeling**. But which model? There is no universal answer, and I think the best approach is to try several families and compare them fairly. So in this article we fit:\n\n| **#** | **Model** | **Procedure** | **What is special** |\n| --- | --- | --- | --- |\n| 1 | Decision tree | PROC TREESPLIT | easy to explain; writes DATA step score code |\n| 2 | Logistic regression (LASSO) | PROC LOGSELECT | the interpretable baseline |\n| 3 | Random forest | PROC FOREST | many deep trees, averaged |\n| 4.1 | Gradient boosting | PROC GRADBOOST | many small trees, each correcting the last |\n| 4.2 | Gradient boosting with autotune | PROC GRADBOOST | the machine tunes the hyperparameters |\n| 4.3 | Boosting on the feature machine variables | PROC GRADBOOST | automatic features against hand-made ones |\n| 5 | Neural network | PROC NNET | a multilayer perceptron |\n| 6 | Super Learner | PROC SUPERLEARNER | a weighted ensemble of ensembles |\n\nIn addition, we use the classical statistics tools on the compute server: PROC LOGISTIC with ROC curves, and multiple imputation with PROC MI and PROC MIANALYZE. Comparing the models with each other (ROC, lift) is the topic of S02E04. Now we build them, and we write down the predictions.\n\n## Prerequisites\n\nWe need the tables from S02E02:\n\n- casuser.org\\_mod (hand-made features and segments)\n- casuser.org\\_fm (the feature machine variables)\n- and the partition column \\_PartInd\\_ (0 = training, 1 = validation, 2 = test).\n\nThe variable lists we selected at the end of Part 2 are:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "/* the variables selected in Part 2 */\n%let sel_int = im_demage im_demaffl affl_per_age log_promspend;\n%let sel_cls = im_demgender m_demgender age_grp segment m_demage m_demaffl\n               im_demtvreg im_demcluster;\n\n/* the variables created by the feature machine */\n%let fm_int = cpy_int_med_imp_PromSpend;\n%let fm_cls = cpy_nom_miss_lev_lab_DemAffl cpy_nom_miss_lev_lab_DemAge\n              miss_ind_DemAge cpy_nom_miss_lev_lab_PromTime\n              cpy_nom_miss_lev_lab_DemCluster cpy_nom_miss_lev_lab_DemGender\n              miss_ind_DemGender cpy_nom_miss_lev_lab_DemReg\n              cpy_nom_miss_lev_lab_DemTVReg cpy_nom_mode_imp_lab_PromClass;\n\nfilename treecode temp;\nfilename logcode  temp;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "###\n\n### One pattern for all models\n\nAll the CAS modeling procedures follow the same pattern, which makes it easy to swap one for the other:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "INPUT     list of interval variables / LEVEL=INTERVAL;\nINPUT     list of categorical variables / LEVEL=NOMINAL;\nTARGET    targetbuy / LEVEL=NOMINAL;\nPARTITION ROLEVAR=_partind_(TRAIN='0' VALIDATE='1');"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "The PARTITION statement is a central element: the model is trained on partition 0, and partition 1 is used to decide when to stop (boosting), where to prune (trees), or which penalty to use (LASSO). Partition 2, the test data, is never touched by any of the training procedures.\n\n# 1. Decision Tree (PROC TREESPLIT)\n\nA tree asks a sequence of yes/no questions (\"is the customer older than 47? is gender missing?\"). Its great advantage is that you can draw it and explain it. Its disadvantage is that it is unstable: a small change in the data can change the tree."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc treesplit data=casuser.org_mod maxdepth=8;\n   input &sel_int / level=interval;\n   input &sel_cls / level=nominal;\n   target targetbuy / level=nominal;\n   partition rolevar=_partind_(train='0' validate='1');\n   grow entropy;\n   prune costcomplexity;\n   code file=treecode;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "- GROW ENTROPY chooses the split criterion.\n- PRUNE COSTCOMPLEXITY first grows a large tree and then cuts back the branches that do not pay off on the validation data. (In our run the tree grew to 8 levels and was pruned back.)\n- CODE FILE= writes the tree as DATA step code. This is a nice feature of a tree: it can be scored by a plain DATA step, in any SAS environment. We apply it right away to get the predicted probabilities for all rows:\n\nYou see the tree\n\n*📊 Output screenshot 1 in the original article – run the code cell above to reproduce it.*\n\n*📊 Output screenshot 2 in the original article – run the code cell above to reproduce it.*\n\nand the list of used variables and their importance\n\n*📊 Output screenshot 3 in the original article – run the code cell above to reproduce it.*\n\nHere is an excerpt of the generated score code:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "192  +   else if _node_id_ eq 5 then do;\n193  +         _strfmt_0_ = left(trim(put(IM_DemGender,$1.)));\n194  +         if _strfmt_0_ in ('M',\n195  +         'U') then do;\n197  +         _new_id_ = 9;\n198  +         end;\n199  +         else if _strfmt_0_ in ('F') then do;\n201  +         _new_id_ = 10;\n202  +         end;\n203  +         else if MISSING(IM_DemGender) then do;\n204  +         _new_id_ = 10;\n205  +         end;\n206  +         else do;\n207  +         _new_id_ = 10;\n208  +         end;\n\n356  +   else if _node_id_ eq 15 then do;\n357  +         _leaf_id_ = 15;\n358  +         _new_id_ = -1;\n359  +         _dt_pred_lev_ = 1;\n360  +         _dt_pred_prob_ =      0.7780487804878;\n361  +         _dt_fi_0_{1} =     0.22195121951219;\n362  +         _dt_fi_0_{2} =      0.7780487804878;\n363  +   end;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "You can use the scorecode to score fresh data using a SAS datastep:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "data casuser.score_tree;\n   set casuser.org_mod(keep=ID targetbuy _partind_ &sel_int &sel_cls);\n   %include treecode;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "%INCLUDE pastes the generated code into the step; it creates P\\_TargetBuy1, the probability of a buy.\n\n*📊 Output screenshot 4 in the original article – run the code cell above to reproduce it.*\n\n# 2. Logistic regression with LASSO (PROC LOGSELECT)\n\nLogistic regression is the baseline of every classification project: fast, stable, and its coefficients can be explained to the marketing department. PROC LOGSELECT is the CAS version. We use the LASSO again, with the penalty chosen on the validation data:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc logselect data=casuser.org_mod;\n   class &sel_cls;\n   model targetbuy(event='1') = &sel_int &sel_cls;\n   selection method=lasso(choose=validate);\n   partition rolevar=_partind_(train='0' validate='1');\n   code file=logcode;\n   output out=casuser.score_logit copyvars=(ID targetbuy _partind_) pred=p_targetbuy1;\n   savestate rstore=casuser.logit_store;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "- MODEL targetbuy(event='1') says that we model the probability of a buy.\n- OUTPUT OUT= writes the predicted probability for every row (PRED=p\\_targetbuy1);\n- COPYVARS= carries the target and the partition column along, which we need for the assessment.\n- SAVESTATE stores the model as an analytic store,\n- CODE FILE= as DATA step code.\n\nIn the output you see the CLASS variable information\n\n*📊 Output screenshot 5 in the original article – run the code cell above to reproduce it.*\n\nand the selected variables and parameter estimates\n\n*📊 Output screenshot 6 in the original article – run the code cell above to reproduce it.*\n\n# 3. Random forest (PROC FOREST)\n\nA forest averages many deep trees, each grown on a bootstrap sample of the rows and a random subset of the inputs at each split. It is robust, needs little tuning, and is hard to break."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc forest data=casuser.org_mod ntrees=200 maxdepth=12 seed=12345;\n   input &sel_int / level=interval;\n   input &sel_cls / level=nominal;\n   target targetbuy / level=nominal;\n   partition rolevar=_partind_(train='0' validate='1');\n   output out=casuser.score_forest copyvars=(ID targetbuy _partind_);\n   savestate rstore=casuser.forest_store;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "You see that 200 tress have been generated\n\n*📊 Output screenshot 7 in the original article – run the code cell above to reproduce it.*\n\n*📊 Output screenshot 8 in the original article – run the code cell above to reproduce it.*\n\nSAVESTATE RSTORE= saves an ASTORE. A forest of 200 trees cannot reasonably be written as readable DATA step code, but an analytic store contains the whole scoring logic and can be applied with PROC ASTORE (S02E04).\n\n# 4. Gradient boosting (PROC GRADBOOST)\n\n## 4.1 Basic Example for PROC GRADBOOST\n\nBoosting builds many small trees **one after another**; each new tree concentrates on the mistakes of the previous ones. It is one of the most successful methods for tabular data."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc gradboost data=casuser.org_mod ntrees=300 learningrate=0.05 samplingrate=0.6\n               maxdepth=5 seed=12345;\n   input &sel_int / level=interval;\n   input &sel_cls / level=nominal;\n   target targetbuy / level=nominal;\n   partition rolevar=_partind_(train='0' validate='1');\n   output out=casuser.score_gb copyvars=(ID targetbuy _partind_);\n   savestate rstore=casuser.gb_store;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "The options to know:\n\n- NTREES= the maximum number of trees.\n- LEARNINGRATE= the step size: smaller steps need more trees but usually generalize better.\n- SAMPLINGRATE= each tree uses only 60% of the rows, which adds randomness and reduces overfitting.\n- MAXDEPTH= the depth of every tree. Shallow trees (here 5) mean small interactions.\n\nAgain you see the settings of the gradient boosting run (300 trees) and the importance of the variables.\n\n*📊 Output screenshot 9 in the original article – run the code cell above to reproduce it.*\n\n*📊 Output screenshot 10 in the original article – run the code cell above to reproduce it.*\n\n# 4.2 Gradient Boosting with Autotuning (AUTOTUNE statement)\n\nHow did we choose LEARNINGRATE=0.05, MAXDEPTH=5 and the other values? We were either guessing or we tried out a couple of runs. A better way is to let SAS search for them. The AUTOTUNE statement starts a genetic algorithm that tries many hyperparameter combinations in parallel and uses the validation partition as the judge.\n\nNote\n\n- that the AUTOTUNE statement can be used e.g. in the following CAS procedures: FOREST, GRADBOOST, NNET, SVMACHINE, BNET, FACTMAC, LIGHTGRADBOOST, TREESPLIT, RECENGINE.\n- Autotuning can be very resource intense for the CAS server. It might be that your administrator turned off the autotune service in your environment\n- In the SAS Viya for Learners environment autotuning is turned off. Comment out the AUTOTUNE statement in that case."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc gradboost data=casuser.org_mod seed=12345;\n   input &sel_int / level=interval;\n   input &sel_cls / level=nominal;\n   target targetbuy / level=nominal;\n   partition rolevar=_partind_(train='1' validate='2');\n   autotune maxevals=30 maxtime=300 objective=ase;\n   output out=casuser.score_gbtune copyvars=(ID targetbuy _partind_);\n   savestate rstore=casuser.gbtune_store(replace=yes);\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "- OBJECTIVE=ASE minimizes the average squared error on the validation data.\n- MAXEVALS=30 MAXTIME=300 limit the search to 30 configurations or 5 minutes. Here the search took 17 seconds; the procedure evaluates several configurations at the same time.\n- Two practical remarks: AUTOTUNE cannot be combined with KFOLD= when you use a PARTITION statement, and the saved store needs the (replace=yes) option.\n\nYou see that 30 tries have been tested (MAXEVALS = 30) and the best configuration is printed.\n\n*📊 Output screenshot 11 in the original article – run the code cell above to reproduce it.*\n\n*📊 Output screenshot 12 in the original article – run the code cell above to reproduce it.*\n\nThe procedure prints the complete search history. In our case the improvement was modest: the validation error fell from 0.1344 to 0.1333, and the best model used 43 trees. That tells us that sensible hand-picked defaults were already close to the optimum. On other data the gain can be much larger.\n\nYou see that the variable importance in the autotuned model (left)  and the classic gradient boosting model (right) differ.\n\n*📊 Output screenshot 13 in the original article – run the code cell above to reproduce it.*\n\n*📊 Output screenshot 14 in the original article – run the code cell above to reproduce it.*\n\n## 4.3 Boosting on the feature machine variables\n\nNow the duel promised in S02E02: the same algorithm, but fed with the automatically engineered features instead of our hand-made ones. The input is the table casuser.org\\_fm, which the feature machine's analytic store created for all partitions:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc gradboost data=casuser.org_fm ntrees=300 learningrate=0.05 samplingrate=0.6\n               maxdepth=5 seed=12345;\n   input &fm_int / level=interval;\n   input &fm_cls / level=nominal;\n   target targetbuy / level=nominal;\n   partition rolevar=_partind_(train='0' validate='1');\n   output out=casuser.score_fmgb copyvars=(ID targetbuy _partind_);\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "The settings are identical to the model in 3.1, so any difference comes from the variables. We will see the result in S02E04. (automatic does not always mean better.)\n\n# 5. Neural Networks (PROC NNET)\n\nNeural networks can be created using then NNET procedures. Here you see the code for a multilayer perceptron (ARCHITECTURE MLP) with one hidden layer of 10 neurons (HIDDEN 10)."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc nnet data=casuser.org_mod standardize=std;\n   input &sel_int / level=interval;\n   input &sel_cls / level=nominal;\n   target targetbuy / level=nominal;\n   architecture mlp;\n   hidden 10;\n   train outmodel=casuser.nn_model seed=12345;\n   optimization algorithm=lbfgs maxiters=200 regl2=0.01;\n   partition rolevar=_partind_(train='0' validate='1');\n   output out=casuser.score_nnet copyvars=(ID targetbuy _partind_);\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "The tricks that make it work:\n\n- STANDARDIZE=STD: neural networks need inputs on a similar scale. This is what Part 2 prepared when we created log\\_promspend: the raw PROMSPEND has such a heavy tail that the network cannot digest it. In my first attempt, with raw spend and a different standardization, the optimization stopped after five iterations and the network predicted \"no buy\" for everybody. Pre-processing matters more than architecture.\n- REGL2=0.01: a ridge penalty that keeps the weights small and fights overfitting.\n- HIDDEN is repeated once per layer if you want a deeper network.\n\n# 6. The \"SuperLearner\" (PROC SUPERLEARNER)\n\nWhich model should I trust? A **Super Learner** does not choose, it *combines*. Each base learner is cross-validated, which produces honest out-of-fold predictions. A meta-learner then finds the best weighted average of the predictions (weights are non-negative and add up to 1). The theory says that, with enough data, the ensemble performs about as well as the best base learner. In practice it is often a little better, and above all it is the *safest* choice. Article [Predictive Power in SAS Viya: PROC SUPERLEARNER vs BASELEARNERS Performance](https://communities.sas.com/t5/SAS-Communities-Library/Predictive-Power-in-SAS-Viya-PROC-SUPERLEARNER-vs-BASELEARNERS/ta-p/990639) explains more details.\n\nPROC SUPERLEARNER trains on all rows that have a  target and scores all rows, so we hide the target outside the training partition (TB\\_TRAIN) and keep the real target for the assessment.\n\n```\ndata casuser.org_sl;\n   set casuser.org_mod;\n   if _partind_=0 then tb_train = targetbuy;\nrun;\n```\n\nyou see that TB\\_TRAIN is only filled for \\_PARTIND\\_ = 0 and consequently only those records can be used for model training. The predictions are only based on the input variables and are generated for all rows.\n\n*📊 Output screenshot 15 in the original article – run the code cell above to reproduce it.*\n\nYou train a SUPERLEARNER with the following code. The procedure trains on the 13,322 training rows and scores all 22,204. The real TARGETBUY comes along via COPYVARS= for the assessment."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc superlearner data=casuser.org_sl seed=12345;\n   target tb_train / level=nominal;\n   input &sel_int / level=interval;\n   input &sel_cls / level=nominal;\n   baselearner 'logit'   logselect;\n   baselearner 'tree'    treesplit(maxdepth=8);\n   baselearner 'forest'  forest(ntrees=100 maxdepth=12);\n   baselearner 'gboost'  gradboost(ntrees=150 learningrate=0.05 maxdepth=5);\n   baselearner 'nnet'    nnet(hidden(8));\n   crossvalidation kfold=3;\n   output out=casuser.score_sl_raw copyvars=(ID targetbuy _partind_);\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "Each BASELEARNER statement names a learner (LOGSELECT, TREESPLIT, FOREST, GRADBOOST, NNET) and may carry options in parentheses. The procedure prints how it weighted them. The coefficient controls of much the influence the final \"super\" prediction.\n\n*📊 Output screenshot 16 in the original article – run the code cell above to reproduce it.*\n\nThe forest gets almost half of the weight. The plain logistic regression still contributes a quarter, because it makes different errors than the trees. And the decision tree gets weight zero: it adds nothing the others do not have.\n\nAs PROC SUPERLEARNER only predicts the probability of the FIRST level (TB\\_TRAIN=0) we need to calculate the prediction for the TARGETBUY = 1 level."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "data casuser.score_sl;\n   set casuser.score_sl_raw;\n   p_targetbuy1 = 1 - p_tb_train0;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "# 7. Logistic Regression on the compute server (PROC LOGISTIC)\n\nCAS procedures are not the only tools. PROC LOGISTIC, PROC MI and PROC MIANALYZE run on the compute server, and they offer things the CAS procedures do not: ROC *statements* and formal contrasts, and proper multiple imputation. The workflow is: prepare and sample in CAS, bring a small table over, analyze.\n\n## 7.1 Draw a 50% sample\n\nAfter the de-duplication in S02E01  the table is small, so we take 50%. With the full original table you would take a much smaller percentage. You might want to chose a different percentage on your server.\n\nThe sample is stratified and keeps the partition column, so the compute-server analysis uses the same training and validation split."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc partition data=casuser.org_mod samppct=50 seed=99;\n   by targetbuy;\n   output out=casuser.org_small copyvars=(_all_);\nrun;\n\n%let int_raw = DEMAFFL DEMAGE PROMSPEND PROMTIME;\ndata work.small;\n   set casuser.org_small(keep=targetbuy _partind_ &int_raw demgender\n                         &sel_int &sel_cls);\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "## 7.2 Run PROC LOGISTIC\n\nThe LOGISTIC procedures is a long term classic in statistical and predictive analysis in SAS and has successfully been used over decades in different industries and business domains.\n\nIn this example we run a full regression model, you could also specify a STEPWISE, FORWARD, ... selection."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "ods graphics on;\nproc logistic data=work.small(where=(_partind_=0)) outmodel=work.logistic_model\n              plots(only maxpoints=none)=roc;\n   class im_demgender segment / param=ref;\n   model targetbuy(event='1') = im_demage im_demaffl affl_per_age\n                                im_demgender segment ;\n   roc 'Without gender' im_demage im_demaffl affl_per_age segment;\n   roccontrast reference('Without gender') / estimate;   /* compare AUCs     */\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "The regression coefficients\n\n*📊 Output screenshot 17 in the original article – run the code cell above to reproduce it.*\n\nThe ROC curve shows sensitivity against 1 − specificity for every cutoff. The area under it, the AUC, is 0.5 for random guessing and 1.0 for perfection.\n\nThe odds ratios are readable: women have **6.3 times** the odds of buying compared with the \"U\" group, men 2.8 times. Segment S2 has 1.4 times the odds of segment S5 *even after* allowing for age, affluence and gender, so the clustering carries information beyond the three variables it was built from.\n\n*📊 Output screenshot 18 in the original article – run the code cell above to reproduce it.*\n\n*📊 Output screenshot 19 in the original article – run the code cell above to reproduce it.*\n\n## 7.3 What-If we do not have variable DEMGENDER?\n\nThe extra ROC statement defines a second model without gender, and ROCCONTRAST tests whether the two AUCs differ significantly. This is a clean answer to \"does this variable really help?\"\n\nHere: the AUC falls from **0.782 to 0.764** without gender, a difference of 0.023 with p < 0.0001. Gender clearly helps.\n\n*📊 Output screenshot 20 in the original article – run the code cell above to reproduce it.*\n\n*📊 Output screenshot 21 in the original article – run the code cell above to reproduce it.*\n\n*📊 Output screenshot 22 in the original article – run the code cell above to reproduce it.*\n\n## 7.4 Scoring with PROC LOGISTIC\n\nThe saved model can be applied to the validation rows, to get the AUC on data it has not seen:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc logistic inmodel=work.logistic_model;\n   score data=work.small(where=(_partind_=1)) out=work.small_val_scored\n         outroc=work.roc_val fitstat;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "The validation AUC is 0.780, close to the training value, so there is no sign of overfitting.\n\n*📊 Output screenshot 23 in the original article – run the code cell above to reproduce it.*\n\n# 8. Multiple imputation: how much do the missing values matter (PROC MI and PROC MIANALYZE)\n\nIn S02E02  we imputed once, with the median. That treats the filled-in values as if they were real, and understates uncertainty.\n\n## 8.1 Perform Multiple Imputation using PROC MI\n\nMultiple imputation creates several plausible completed data sets, analyzes each, and combines the results. The standard errors then include the uncertainty caused by the missing values."
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc mi data=work.small(where=(_partind_=0)) nimpute=10 seed=2025 out=work.mi_out;\n   var demage demaffl promspend targetbuy;\n   fcs nbiter=20 reg(demage demaffl promspend);\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "The pattern of the missing values are analyzed\n\n*📊 Output screenshot 24 in the original article – run the code cell above to reproduce it.*\n\nFCS (fully conditional specification) imputes each variable by a regression on the others. We deliberately include the target in VAR, so that the imputation model knows about the relationship.\n\nAnd parameter estimates (mean, standard error) are calculated for the variables that shall be imputed.\n\n*📊 Output screenshot 25 in the original article – run the code cell above to reproduce it.*\n\nPROC MI creates 10 completed data sets, stacked in WORK.MI\\_OUT and identified by \\_Imputation\\_.\n\nYou see that the same ID (e.g. A0035127860) received different imputation values for AGE in different batches. (63.1, 44.8, 41.0, ..)\n\n*📊 Output screenshot 26 in the original article – run the code cell above to reproduce it.*\n\n## 8.2 Create a regression model by \\_IMPUTATION\\_\n\nA BY \\_imputation\\_ fits one regression per data set;\n\nODS OUTPUT collects the coefficients (the ODS EXCLUDE statements only hide five nearly identical outputs):"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "ods exclude all;\nods output ParameterEstimates=work.mi_parms;\nproc logistic data=work.mi_out;\n   by _imputation_;\n   model targetbuy(event='1') = demage demaffl promspend;\nrun;\nods exclude none;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "WORK.MI\\_PARMS contains the regression coefficients for each of the 10 regressions runs (BY \\_IMPUTATION\\_).\n\n*📊 Output screenshot 27 in the original article – run the code cell above to reproduce it.*\n\n## 8.3 Combine the regression results (PROC MIANALYZE)\n\nPROC MIANALYZE combines the 1ß sets of estimates with Rubin's rules:"
+  },
+  {
+    "kind": 2,
+    "language": "sas",
+    "value": "proc mianalyze parms=work.mi_parms;\n   modeleffects Intercept demage demaffl promspend;\nrun;"
+  },
+  {
+    "kind": 1,
+    "language": "markdown",
+    "value": "You receive the following output:\n\nThe \"fraction of missing information\" in the output is between 0.5% and 4%: the missing values change our conclusions very little.\n\n*📊 Output screenshot 28 in the original article – run the code cell above to reproduce it.*\n\nAnd PROMSPEND is not significant, which agrees with its weak information value in Part 1.\n\n*📊 Output screenshot 29 in the original article – run the code cell above to reproduce it.*\n\n# Conclusion\n\nWe have now 8 models, each with a table of predicted probabilities for all 22,204 customers:\n\n| **Model** | **Prediction table** |\n| --- | --- |\n| Decision tree | casuser.score\\_tree |\n| Logistic regression (LASSO) | casuser.score\\_logit |\n| Gradient boosting | casuser.score\\_gb |\n| Random forest | casuser.score\\_forest |\n| Boosting, autotuned | casuser.score\\_gbtune |\n| Neural network | casuser.score\\_nnet |\n| Boosting on feature machine variables | casuser.score\\_fmgb |\n| Super Learner | casuser.score\\_sl |\n\nWe also have three analytic stores for scoring in S02E04 (gb\\_store, gbtune\\_store, forest\\_store), the tree's DATA step code, and a clean statistical picture from PROC LOGISTIC and multiple imputation.\n\nBut we do not know yet which model is best. A model's performance on the training data says little: flexible models can memorize it. In [S02E04: Assessing the Models and Model Scoring](https://communities.sas.com/t5/SAS-Communities-Library/ML-with-CAS-Procs-4-Assessment-Scoring-S02E04-HIMYM-How-I-made/ta-p/996912) we compare all eight on the validation and test data with ROC curves, AUC and lift, discover who overfits, and finally score new customers with DATA step code and PROC ASTORE.\n\n# Related Episodes of HIMYM - How I made your model using SAS Viya\n\nYou might want to take a look at HIMYM **Season 0  \"The Prequel\"** for insights how the data have been derived from different sources and have been used to create the analytic base table.\n\n- [S00E00: Business Background (#0) for assembling the BIGORGANICS Dataset from different Source Tables](https://communities.sas.com/t5/SAS-Communities-Library/Data-Preparation-for-Data-Science-Assemble-the-BIGORGANICS/ta-p/978920)\n- [S00E01: The PROC SQL approach (#1) to assemble BIGORGANICS analytic base table](https://communities.sas.com/t5/SAS-Communities-Library/The-PROC-SQL-Approach-1-to-assemble-the-BIGORGANICS-analytic/ta-p/994935)\n- [S00E02: The SAS datastep approach to assemble (#2) to assemble the BIGORGANICS analytic base table](https://communities.sas.com/t5/SAS-Communities-Library/Assemble-the-BIGORGANICS-Analytical-Base-Table-1-The-SAS/ta-p/994936)\n- [S00E03: The STEPS in SAS Data and AI Studio Approach (#3) to assemble the BIGORGANICS analytic base ...](https://communities.sas.com/t5/SAS-Communities-Library/The-STEPS-in-SAS-Data-and-AI-Studio-Approach-3-to-assemble-the/ta-p/994938)\n- [S00E04: Reverse Engineering the relational example data from the original BIGORGANICS table (#4)](https://communities.sas.com/t5/SAS-Communities-Library/BIGORGANICS-4-Reverse-Engineering-the-example-data-from-the/ta-p/994939)\n\nIf you would like to see how such models can be built without coding in SAS Visual Analytics navigate to [Season 1 - The NoCode/LowCode experience](https://communities.sas.com/t5/SAS-Communities-Library/HIMYM-How-I-made-your-model-with-SAS-Viya/ta-p/947455) or a [here](https://www.youtube.com/playlist?list=PLBQYF4Z8AjyJu12BT0JPeZw4u0vNfituA) for the full list of videos in **Season 1**.\n\n**Season 3** [Machine Learning with STEPS in SAS Studio](https://communities.sas.com/t5/SAS-Communities-Library/Machine-Learning-with-STEPS-S01E01-How-I-made-your-model/ta-p/996820%20) introduces how you can create Machine Learning models using STEPS in SAS Data and AI Studio\n\nMore of my articles and links can be found in my header article [Data Science and Data Preparation Article Overview by Gerhard.](https://communities.sas.com/t5/SAS-Communities-Library/Data-Science-and-Data-Preparation-Article-Overview-by-Gerhard/ta-p/727875)"
+  }
+]
