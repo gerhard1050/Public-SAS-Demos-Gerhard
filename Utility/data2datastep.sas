@@ -1,4 +1,8 @@
-﻿%macro data2datastep(dsn,lib,outlib,file,obs,fmt,lbl);
+*** Usage Example:
+%data2datastep(org_part,casuser,work,/export/viya/homes/gerhard.svolba/SAS_Data/SASCommunities/HIMYM_CreateData_org_part.sas);
+;
+
+%macro data2datastep(dsn,lib,outlib,file,obs,fmt,lbl);
 	%local varlist fmtlist inputlist msgtype;
 
 	%if %superq(obs)= %then
